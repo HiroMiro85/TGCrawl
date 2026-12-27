@@ -38,10 +38,11 @@ jobs:
 
           b = Path("android/app/build.gradle")
           bs = b.read_text(encoding="utf-8")
-          old_sig = "            storePassword keystoreProperties['storePassword']\\n"
+          NL = chr(10)
+          old_sig = "            storePassword keystoreProperties['storePassword']" + NL
           if "enableV1Signing" not in bs:
               assert bs.count(old_sig) == 1, f"expected 1 signingConfig line, found {bs.count(old_sig)}"
-              new_sig = old_sig + "            enableV1Signing = true\\n            enableV2Signing = true\\n"
+              new_sig = old_sig + "            enableV1Signing = true" + NL + "            enableV2Signing = true" + NL
               b.write_text(bs.replace(old_sig, new_sig), encoding="utf-8")
               print("Explicitly enabled v1+v2 APK signing in signingConfigs.release")
           assert "signingConfig = signingConfigs.release" in b.read_text(encoding="utf-8"), "release build would be unsigned!"
@@ -130,7 +131,7 @@ jobs:
               "$AAPT" dump badging "$F" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" || true
             fi
             echo "--- native ABIs ---"
-            unzip -l "$F" | awk '/ lib\\//{print $4}' | cut -d/ -f2 | sort -u
+            unzip -l "$F" | grep " lib/" | awk '{print $4}' | cut -d/ -f2 | sort -u
           done
 
       - name: Upload APKs to GitHub Releases
