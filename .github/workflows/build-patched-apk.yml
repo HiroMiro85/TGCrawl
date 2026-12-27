@@ -35,6 +35,16 @@ jobs:
           if old_agp in t:
               g.write_text(t.replace(old_agp, new_agp), encoding="utf-8")
               print("Bumped AGP 9.1.0 -> 9.1.1")
+
+          b = Path("android/app/build.gradle")
+          bs = b.read_text(encoding="utf-8")
+          old_sig = "            storePassword keystoreProperties['storePassword']\\n"
+          if "enableV1Signing" not in bs:
+              assert bs.count(old_sig) == 1, f"expected 1 signingConfig line, found {bs.count(old_sig)}"
+              new_sig = old_sig + "            enableV1Signing = true\\n            enableV2Signing = true\\n"
+              b.write_text(bs.replace(old_sig, new_sig), encoding="utf-8")
+              print("Explicitly enabled v1+v2 APK signing in signingConfigs.release")
+          assert "signingConfig = signingConfigs.release" in b.read_text(encoding="utf-8"), "release build would be unsigned!"
           PY
 
       - name: Set up JDK 17
@@ -71,29 +81,74 @@ jobs:
           keyAlias=tgcrawl
           storeFile=../upload-keystore.jks
           EOF
+          ls -l android/upload-keystore.jks android/key.properties
 
       - name: Flutter pub get
         run: flutter pub get
 
-      - name: Build release APK
+      - name: Build universal release APK
         run: flutter build apk --release
 
-      - name: Collect APK
+      - name: Collect universal APK
         run: |
-          APK=$(find build -name "app-release.apk" | head -n 1)
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$APK" ]; then APK=$(find build -name "app-release.apk" | head -n 1); fi
           echo "found: $APK"
           test -n "$APK"
+          test -f "$APK"
           cp "$APK" TGCrawl-0.4.0-6digit.apk
           ls -lh TGCrawl-0.4.0-6digit.apk
 
-      - name: Upload APK to GitHub Release
+      - name: Build ARM64-only release APK
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Collect ARM64 APK
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$APK" ]; then APK=$(find build -name "app-release.apk" | head -n 1); fi
+          echo "found: $APK"
+          test -n "$APK"
+          test -f "$APK"
+          cp "$APK" TGCrawl-0.4.0-6digit-arm64.apk
+          ls -lh TGCrawl-0.4.0-6digit-arm64.apk
+
+      - name: Verify APK signatures with apksigner
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$SDK"
+          APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then echo "apksigner not found under $SDK"; exit 1; fi
+          echo "apksigner: $APKSIGNER"
+          AAPT=$(find "$SDK/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)
+          for F in TGCrawl-0.4.0-6digit.apk TGCrawl-0.4.0-6digit-arm64.apk; do
+            echo "=== $F ==="
+            ls -l "$F"
+            sha256sum "$F"
+            "$APKSIGNER" verify --verbose --print-certs "$F" | tee "verify-$F.txt"
+            if [ -n "$AAPT" ]; then
+              echo "--- badging ---"
+              "$AAPT" dump badging "$F" | grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" || true
+            fi
+            echo "--- native ABIs ---"
+            unzip -l "$F" | awk '/ lib\\//{print $4}' | cut -d/ -f2 | sort -u
+          done
+
+      - name: Upload APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="patched-apk-v0.4.0"
-          ASSET="TGCrawl-0.4.0-6digit.apk"
+          TAG_ARM64="patched-apk-v0.4.0-arm64"
+          UNIVERSAL="TGCrawl-0.4.0-6digit.apk"
+          ARM64="TGCrawl-0.4.0-6digit-arm64.apk"
+          NOTES="Release APK built from HiroMiro85/TGCrawl with lib/tgback.dart codeValidator patched to accept 6-digit Telegram login codes (upstream only accepts 5). v1+v2 signed, signature verified with apksigner in the build log."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$UNIVERSAL" "$ARM64" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --title "TGCrawl 0.4.0 patched (6-digit login code)" --notes "Release APK built from HiroMiro85/TGCrawl with lib/tgback.dart codeValidator patched to accept 6-digit Telegram login codes (upstream only accepts 5)."
+            gh release create "$TAG" "$UNIVERSAL" "$ARM64" --repo "$GITHUB_REPOSITORY" --title "TGCrawl 0.4.0 patched (6-digit login code)" --notes "$NOTES"
+          fi
+          if gh release view "$TAG_ARM64" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG_ARM64" "$ARM64" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG_ARM64" "$ARM64" --repo "$GITHUB_REPOSITORY" --title "TGCrawl 0.4.0 patched ARM64 (6-digit login code)" --notes "$NOTES ARM64-only build for modern Android phones (much smaller download)."
           fi
