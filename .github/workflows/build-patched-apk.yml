@@ -1,0 +1,81 @@
+name: Build patched APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Patch login code validator to accept 6-digit Telegram codes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("lib/tgback.dart")
+          s = p.read_text(encoding="utf-8")
+          old = "    if (input.length == 5) {"
+          new = "    if (input.length == 5 || input.length == 6) {"
+          assert s.count(old) == 1, f"expected 1 match, found {s.count(old)}"
+          p.write_text(s.replace(old, new), encoding="utf-8")
+          assert new in p.read_text(encoding="utf-8")
+          print("Patched lib/tgback.dart: codeValidator now accepts 5 or 6 digits")
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate release signing key
+        run: |
+          keytool -genkeypair -v -keystore android/upload-keystore.jks -storepass androidkey -keypass androidkey -alias tgcrawl -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=TGCrawl, OU=Dev, O=Dev, L=Dev, S=Dev, C=US"
+          cat > android/key.properties <<'EOF'
+          storePassword=androidkey
+          keyPassword=androidkey
+          keyAlias=tgcrawl
+          storeFile=../upload-keystore.jks
+          EOF
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Collect APK
+        run: |
+          APK=$(find build -name "app-release.apk" | head -n 1)
+          echo "found: $APK"
+          test -n "$APK"
+          cp "$APK" TGCrawl-0.4.0-6digit.apk
+          ls -lh TGCrawl-0.4.0-6digit.apk
+
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="patched-apk-v0.4.0"
+          ASSET="TGCrawl-0.4.0-6digit.apk"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --title "TGCrawl 0.4.0 patched (6-digit login code)" --notes "Release APK built from HiroMiro85/TGCrawl with lib/tgback.dart codeValidator patched to accept 6-digit Telegram login codes (upstream only accepts 5)."
+          fi
