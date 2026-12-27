@@ -27,6 +27,14 @@ jobs:
           p.write_text(s.replace(old, new), encoding="utf-8")
           assert new in p.read_text(encoding="utf-8")
           print("Patched lib/tgback.dart: codeValidator now accepts 5 or 6 digits")
+
+          g = Path("android/settings.gradle")
+          t = g.read_text(encoding="utf-8")
+          old_agp = 'id "com.android.application" version "9.1.0"'
+          new_agp = 'id "com.android.application" version "9.1.1"'
+          if old_agp in t:
+              g.write_text(t.replace(old_agp, new_agp), encoding="utf-8")
+              print("Bumped AGP 9.1.0 -> 9.1.1")
           PY
 
       - name: Set up JDK 17
@@ -39,13 +47,9 @@ jobs:
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          ls "$ANDROID_HOME/cmdline-tools" || true
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)"; fi
-          echo "sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          ls "$ANDROID_HOME/platforms" || true
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
